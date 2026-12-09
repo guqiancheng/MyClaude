@@ -1,0 +1,186 @@
+name: myclaude
+
+services:
+  # 1. 独立命令沙箱：无 ANTHROPIC_API_KEY、不挂载 /data/myclaude、仅挂载用户工作区并用 bwrap 隔离
+  myclaude-sandbox:
+    build:
+      context: .
+      target: sandbox
+      args:
+        UV_INDEX_URL: ${UV_INDEX_URL:-}
+    container_name: myclaude-sandbox
+    restart: unless-stopped
+    init: true
+    stop_grace_period: 15s
+    mem_limit: 1g
+    cpus: "2.0"
+    pids_limit: 128
+    read_only: true
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,size=256m
+    # Ubuntu 24.04 / 容器内运行 bubblewrap 所需最小命名空间权限（需放行 pivot_root/unshare，无需挂载 docker.sock）
+    security_opt:
+      - apparmor=unconfined
+      - seccomp=unconfined
+    cap_drop:
+      - ALL
+    cap_add:
+      - SYS_ADMIN
+      - SETUID
+      - SETGID
+    environment:
+      MYCLAUDE_SANDBOX_HOST: "0.0.0.0"
+      MYCLAUDE_SANDBOX_PORT: "7438"
+      MYCLAUDE_SANDBOX_TOKEN: ${MYCLAUDE_SANDBOX_TOKEN:?MYCLAUDE_SANDBOX_TOKEN must be set}
+      MYCLAUDE_WORKSPACES_DIR: "/workspaces"
+      MYCLAUDE_SANDBOX_ALLOW_NETWORK: ${MYCLAUDE_SANDBOX_ALLOW_NETWORK:-false}
+      MYCLAUDE_SANDBOX_REQUIRE_BWRAP: "true"
+      MYCLAUDE_LOG_LEVEL: ${MYCLAUDE_LOG_LEVEL:-INFO}
+    volumes:
+      - myclaude_workspaces:/workspaces
+    networks:
+      - myclaude_net
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
+
+  # 2. 核心多租户守护进程：7437 端口仅留在内部私有网桥，绝不暴露宿主机
+  myclaude-core:
+    build:
+      context: .
+      target: runtime
+      args:
+        UV_INDEX_URL: ${UV_INDEX_URL:-}
+    container_name: myclaude-core
+    restart: unless-stopped
+    init: true
+    stop_grace_period: 25s
+    mem_limit: 1g
+    cpus: "2.0"
+    read_only: true
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,size=128m
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    depends_on:
+      myclaude-sandbox:
+        condition: service_healthy
+    environment:
+      MYCLAUDE_HOST: "0.0.0.0"
+      MYCLAUDE_PORT: "7437"
+      MYCLAUDE_DATA_DIR: "/data/myclaude"
+      MYCLAUDE_WORKSPACES_DIR: "/workspaces"
+      MYCLAUDE_LOG_LEVEL: ${MYCLAUDE_LOG_LEVEL:-INFO}
+      MYCLAUDE_LOG_FILE: ""
+      MYCLAUDE_LOG_FORMAT: "json"
+      MYCLAUDE_AUTH_ENABLED: "true"
+      MYCLAUDE_AUTH_USERS_FILE: "/etc/myclaude/users.toml"
+      MYCLAUDE_TRUSTED_GATEWAY_SECRET: ${MYCLAUDE_TRUSTED_GATEWAY_SECRET:?MYCLAUDE_TRUSTED_GATEWAY_SECRET must be set}
+      MYCLAUDE_SANDBOX_MODE: "remote"
+      MYCLAUDE_SANDBOX_URL: "http://myclaude-sandbox:7438"
+      MYCLAUDE_SANDBOX_TOKEN: ${MYCLAUDE_SANDBOX_TOKEN:?MYCLAUDE_SANDBOX_TOKEN must be set}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:?ANTHROPIC_API_KEY must be set}
+      MYCLAUDE_LLM_BASE_URL: ${MYCLAUDE_LLM_BASE_URL:-}
+      MYCLAUDE_LLM_DEFAULT_MODEL: ${MYCLAUDE_LLM_DEFAULT_MODEL:-claude-sonnet-4-6}
+      MYCLAUDE_LLM_MAX_CONCURRENCY: ${MYCLAUDE_LLM_MAX_CONCURRENCY:-6}
+      MYCLAUDE_LLM_PER_USER_CONCURRENCY: ${MYCLAUDE_LLM_PER_USER_CONCURRENCY:-2}
+      MYCLAUDE_MAX_STEPS: ${MYCLAUDE_MAX_STEPS:-20}
+    volumes:
+      - myclaude_data:/data/myclaude
+      - myclaude_workspaces:/workspaces
+      - ./deploy/users.toml:/etc/myclaude/users.toml:ro
+    networks:
+      - myclaude_net
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
+
+  # 3. 浏览器 Web / WebSocket 安全网关
+  myclaude-web:
+    build:
+      context: .
+      target: runtime
+      args:
+        UV_INDEX_URL: ${UV_INDEX_URL:-}
+    container_name: myclaude-web
+    command: ["myclaude-web"]
+    restart: unless-stopped
+    init: true
+    stop_grace_period: 15s
+    mem_limit: 512m
+    cpus: "1.0"
+    read_only: true
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,size=64m
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    depends_on:
+      myclaude-core:
+        condition: service_healthy
+    environment:
+      MYCLAUDE_HOST: "myclaude-core"
+      MYCLAUDE_PORT: "7437"
+      MYCLAUDE_WEB_HOST: "0.0.0.0"
+      MYCLAUDE_WEB_PORT: "8080"
+      MYCLAUDE_WEB_ALLOWED_ORIGINS: ${MYCLAUDE_WEB_ALLOWED_ORIGINS:-}
+      MYCLAUDE_WEB_TRUST_PROXY_HEADERS: "true"
+      MYCLAUDE_TRUSTED_GATEWAY_SECRET: ${MYCLAUDE_TRUSTED_GATEWAY_SECRET:?MYCLAUDE_TRUSTED_GATEWAY_SECRET must be set}
+      MYCLAUDE_LOG_LEVEL: ${MYCLAUDE_LOG_LEVEL:-INFO}
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/readyz', timeout=3)"]
+      interval: 15s
+      timeout: 5s
+      start_period: 10s
+      retries: 3
+    networks:
+      - myclaude_net
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
+
+  # 4. 唯一公网入口：Caddy 自动 HTTPS + WebSocket 反向代理
+  caddy:
+    image: caddy:2-alpine
+    container_name: myclaude-caddy
+    restart: unless-stopped
+    mem_limit: 256m
+    cpus: "0.5"
+    depends_on:
+      myclaude-web:
+        condition: service_healthy
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      MYCLAUDE_SITE_ADDRESS: ${MYCLAUDE_SITE_ADDRESS:-:80}
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    networks:
+      - myclaude_net
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
+
+networks:
+  myclaude_net:
+    driver: bridge
+
+volumes:
+  myclaude_data:
+  myclaude_workspaces:
+  caddy_data:
+  caddy_config:

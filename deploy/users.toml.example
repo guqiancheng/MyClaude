@@ -1,0 +1,16 @@
+# 部门成员凭证配置示例：复制为 deploy/users.toml 并设置 chmod 600 deploy/users.toml
+# 严禁存放明文 Token！使用 `python scripts/myclaude_admin.py issue-token --user alice --role admin` 生成。
+
+[[users]]
+id = "alice"
+role = "admin"
+# 支持多哈希实现零停机令牌轮换（旧哈希在成员换完后移除即可）
+token_hashes = [
+  "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+]
+
+[[users]]
+id = "bob"
+role = "user"
+token_hash = "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+revoked = false

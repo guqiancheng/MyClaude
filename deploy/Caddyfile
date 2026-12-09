@@ -1,0 +1,18 @@
+# 有域名时在 .env 设置 MYCLAUDE_SITE_ADDRESS=myclaude.yourcompany.com，Caddy 自动申请/续签 Let's Encrypt HTTPS。
+# 若暂时仅有公网 IP（无域名），可先设为 :80 配合阿里云安全组仅放行公司固定出口 IP，
+# 或改为 https://<你的公网IP> 并在块内启用 `tls internal`（浏览器会提示自签证书警告）。
+
+{$MYCLAUDE_SITE_ADDRESS::80} {
+    encode zstd gzip
+
+    reverse_proxy myclaude-web:8080 {
+        # 强制用真实远端地址覆盖 X-Real-IP，禁止客户端伪造 X-Forwarded-For 绕过限速
+        header_up X-Real-IP {remote_host}
+        # 保障 Agent 长思考与等待人工权限审批期间 WebSocket 不断连
+        flush_interval -1
+        transport http {
+            read_timeout 3600s
+            write_timeout 3600s
+        }
+    }
+}

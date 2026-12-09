@@ -1,0 +1,22 @@
+.git
+.gitignore
+.venv
+.idea
+.vscode
+.mypy_cache
+.pytest_cache
+.ruff_cache
+.screenshots
+.myclaude
+__pycache__
+*.py[cod]
+.env
+.env.*
+deploy/users.toml
+runs/
+docs/
+tests/
+*.pdf
+CODE_WIKI.md
+MyClaude *.md
+trace_permission_flow.py
