@@ -4,8 +4,10 @@ import argparse
 import logging
 import logging.handlers
 import os
+import sys
 from pathlib import Path
 
+from my_claude.cli.commands.core import ensure_local_core_running
 from my_claude.core.config import get_config, get_data_dir
 from my_claude.tui.app import MyClaudeTuiApp
 
@@ -30,7 +32,7 @@ def _setup_logging(level: str) -> None:
     root.addHandler(handler)
 
 
-# myclaude-tui 入口：解析 --replay 参数后启动 TUI 应用
+# myclaude-tui 入口：解析参数、按需自动拉起本地 core 并启动 TUI 应用
 def main() -> None:
     parser = argparse.ArgumentParser(prog="myclaude-tui", description="MyClaude TUI")
     parser.add_argument(
@@ -38,12 +40,28 @@ def main() -> None:
         metavar="RUN_ID",
         help="Replay events from a past run on connect",
     )
+    parser.add_argument(
+        "--no-autostart",
+        action="store_true",
+        help="Do not automatically start local core if it is not running",
+    )
     args = parser.parse_args()
 
     config = get_config()
     _setup_logging(config.logging.level)
+    if not args.no_autostart:
+        ok, err = ensure_local_core_running(config)
+        if not ok:
+            print(f"error: {err}", file=sys.stderr)
+            sys.exit(1)
     token = os.environ.get("MYCLAUDE_TOKEN") or None
-    app = MyClaudeTuiApp(config.host, config.port, replay_run_id=args.replay, auth_token=token)
+    app = MyClaudeTuiApp(
+        config.host,
+        config.port,
+        replay_run_id=args.replay,
+        auth_token=token,
+        cwd=str(Path.cwd().resolve()),
+    )
     app.run()
 
 

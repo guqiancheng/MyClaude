@@ -3,8 +3,10 @@ from __future__ import annotations
 import asyncio
 import os
 import sys
+from pathlib import Path
 from typing import Any
 
+from my_claude.cli.commands.core import ensure_local_core_running
 from my_claude.core.config import MyClaudeConfig
 from my_claude.core.transport.socket_client import IpcError, SocketClient
 
@@ -77,7 +79,10 @@ async def _chat_async(config: MyClaudeConfig) -> int:
         token = os.environ.get("MYCLAUDE_TOKEN")
         if token:
             await client.send_command("auth.login", {"token": token})
-        created = await client.send_command("session.create", {"mode": "chat"})
+        created = await client.send_command(
+            "session.create",
+            {"mode": "chat", "cwd": str(Path.cwd().resolve())},
+        )
         session_id = str(created["session_id"])
         await client.send_command(
             "event.subscribe",
@@ -133,6 +138,10 @@ async def _chat_async(config: MyClaudeConfig) -> int:
 
 # 执行 myclaude chat 命令
 def cmd_chat(config: MyClaudeConfig) -> None:
+    ok, err = ensure_local_core_running(config)
+    if not ok:
+        print(f"error: {err}", file=sys.stderr)
+        sys.exit(1)
     try:
         exit_code = asyncio.run(_chat_async(config))
     except KeyboardInterrupt:

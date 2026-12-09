@@ -97,6 +97,8 @@ class AgentRunner:
         session_id: str = "",
         user_id: str = "local",
         workspace_root: Path | None = None,
+        allow_absolute_inside: bool = False,
+        preserve_user_home: bool = False,
         tool_whitelist: list[str] | None = None,
     ) -> ToolRegistry:
         allowed: set[str] | None = set(tool_whitelist) if tool_whitelist else None
@@ -106,14 +108,24 @@ class AgentRunner:
 
         registry = ToolRegistry()
         for t in [
-            ReadFileTool(workspace_root=workspace_root),
+            ReadFileTool(
+                workspace_root=workspace_root,
+                allow_absolute_inside=allow_absolute_inside,
+            ),
             BashTool(
                 workspace_root=workspace_root,
                 user_id=user_id,
                 executor=self._bash_executor,
+                preserve_user_home=preserve_user_home,
             ),
-            WriteFileTool(workspace_root=workspace_root),
-            ListDirTool(workspace_root=workspace_root),
+            WriteFileTool(
+                workspace_root=workspace_root,
+                allow_absolute_inside=allow_absolute_inside,
+            ),
+            ListDirTool(
+                workspace_root=workspace_root,
+                allow_absolute_inside=allow_absolute_inside,
+            ),
         ]:
             if _ok(t.name):
                 registry.register(t)
@@ -145,6 +157,8 @@ class AgentRunner:
                         user_id=user_id,
                         workspace_root=workspace_root,
                         bash_executor=self._bash_executor,
+                        allow_absolute_inside=allow_absolute_inside,
+                        preserve_user_home=preserve_user_home,
                         depth=0,
                     )
                 )
@@ -182,8 +196,33 @@ class AgentRunner:
             notes = ""
         run_path.mkdir(parents=True, exist_ok=True)
 
+        session_id_str = session.id if session is not None else ""
+        user_id_str = session.user_id if session is not None else "local"
+        multi_tenant = self._config.auth.enabled
+        workspace_root: Path | None = None
+        allow_absolute_inside = False
+        preserve_user_home = not multi_tenant
+        cwd_missing_error: str | None = None
+
+        if multi_tenant:
+            workspace_root = ensure_user_workspace(self._config.workspaces_path, user_id_str)
+        elif session is not None and session.cwd:
+            cwd_path = Path(session.cwd)
+            if cwd_path.is_dir():
+                workspace_root = cwd_path.resolve()
+                allow_absolute_inside = True
+            else:
+                cwd_missing_error = f"workspace directory not found: {session.cwd}"
+        elif self._config.workspaces_dir:
+            workspace_root = ensure_user_workspace(self._config.workspaces_path, user_id_str)
+
         global_ctx = load_context_file(self._config.context_path)
-        project_ctx = load_context_file(Path(".myclaude/context.md"))
+        project_ctx_path = (
+            workspace_root / ".myclaude" / "context.md"
+            if workspace_root is not None
+            else Path(".myclaude/context.md")
+        )
+        project_ctx = load_context_file(project_ctx_path)
 
         task_manager = TaskManager(run_path / ".tasks")
 
@@ -216,58 +255,58 @@ class AgentRunner:
 
             cancelled = False
             try:
-                provider: LLMProvider = self._provider or AnthropicProvider(
-                    self._config.llm.default_model,
-                    base_url=self._config.llm.base_url,
-                )
-                if self._trace is not None:
-                    provider = TracingProvider(
-                        provider,
-                        self._trace,
-                        include_payload=self._config.trace.include_llm_payload,
+                if cwd_missing_error is not None:
+                    context.mark_failed(cwd_missing_error)
+                else:
+                    provider: LLMProvider = self._provider or AnthropicProvider(
+                        self._config.llm.default_model,
+                        base_url=self._config.llm.base_url,
                     )
-                session_id_str = session.id if session is not None else ""
-                user_id_str = session.user_id if session is not None else "local"
-                if self._limiter is not None:
-                    provider = RateLimitedProvider(provider, self._limiter, user_id=user_id_str)
-                workspace_root: Path | None = None
-                if self._config.auth.enabled or self._config.workspaces_dir:
-                    workspace_root = ensure_user_workspace(
-                        self._config.workspaces_path, user_id_str
+                    if self._trace is not None:
+                        provider = TracingProvider(
+                            provider,
+                            self._trace,
+                            include_payload=self._config.trace.include_llm_payload,
+                        )
+                    if self._limiter is not None:
+                        provider = RateLimitedProvider(
+                            provider, self._limiter, user_id=user_id_str
+                        )
+                    child_runs_dir = (
+                        store.runs_dir(session.id)
+                        if session is not None and store is not None
+                        else self._runs_dir
                     )
-                child_runs_dir = (
-                    store.runs_dir(session.id)
-                    if session is not None and store is not None
-                    else self._runs_dir
-                )
-                registry = self._build_registry(
-                    task_manager,
-                    session=session,
-                    store=store,
-                    run_id=run_id,
-                    provider=provider,
-                    bus=bus,
-                    child_runs_dir=child_runs_dir,
-                    session_id=session_id_str,
-                    user_id=user_id_str,
-                    workspace_root=workspace_root,
-                    tool_whitelist=tool_whitelist,
-                )
-                session_dir = (
-                    store.session_dir(session.id)
-                    if session is not None and store is not None
-                    else run_path
-                )
-                compactor = Compactor(bus, session_dir, session_id_str)
-                loop = AgentLoop(
-                    provider, registry, bus,
-                    permission_manager=self._permission_manager,
-                    compactor=compactor,
-                    compact_threshold=self._config.compaction.auto_threshold,
-                    session_id=session_id_str,
-                    user_id=user_id_str,
-                )
-                await loop.run(context)
+                    registry = self._build_registry(
+                        task_manager,
+                        session=session,
+                        store=store,
+                        run_id=run_id,
+                        provider=provider,
+                        bus=bus,
+                        child_runs_dir=child_runs_dir,
+                        session_id=session_id_str,
+                        user_id=user_id_str,
+                        workspace_root=workspace_root,
+                        allow_absolute_inside=allow_absolute_inside,
+                        preserve_user_home=preserve_user_home,
+                        tool_whitelist=tool_whitelist,
+                    )
+                    session_dir = (
+                        store.session_dir(session.id)
+                        if session is not None and store is not None
+                        else run_path
+                    )
+                    compactor = Compactor(bus, session_dir, session_id_str)
+                    loop = AgentLoop(
+                        provider, registry, bus,
+                        permission_manager=self._permission_manager,
+                        compactor=compactor,
+                        compact_threshold=self._config.compaction.auto_threshold,
+                        session_id=session_id_str,
+                        user_id=user_id_str,
+                    )
+                    await loop.run(context)
             except asyncio.CancelledError:
                 cancelled = True
                 if not context.is_done():

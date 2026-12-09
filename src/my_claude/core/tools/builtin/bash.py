@@ -67,6 +67,10 @@ async def _kill_process_tree(proc: asyncio.subprocess.Process) -> None:
 
 
 class LocalBashExecutor:
+    # 初始化本地命令行执行器；单机开发模式可开启 preserve_user_home 保留家目录环境变量
+    def __init__(self, *, preserve_user_home: bool = False) -> None:
+        self._preserve_user_home = preserve_user_home
+
     # 本机/单容器执行器：绑定 cwd、注入白名单净化环境变量，并在超时时强杀进程树
     # 注意：同容器内仅防误操作与 env 泄密；多人不可信命令须使用独立沙箱执行器（M3b）
     async def execute(
@@ -81,10 +85,20 @@ class LocalBashExecutor:
         cwd_str: str | None = None
         if workspace_root is not None:
             resolved = workspace_root.expanduser().resolve()
-            resolved.mkdir(parents=True, exist_ok=True)
+            if self._preserve_user_home:
+                if not resolved.is_dir():
+                    return ToolResult(
+                        content=f"workspace directory does not exist: {resolved}",
+                        is_error=True,
+                        error_type="runtime_error",
+                    )
+            else:
+                resolved.mkdir(parents=True, exist_ok=True)
             cwd_str = str(resolved)
 
-        env = build_sanitized_env(workspace_root)
+        env = build_sanitized_env(
+            workspace_root, preserve_user_home=self._preserve_user_home
+        )
         kwargs: dict[str, Any] = {
             "stdout": asyncio.subprocess.PIPE,
             "stderr": asyncio.subprocess.STDOUT,
@@ -160,10 +174,13 @@ class BashTool(BaseTool):
         *,
         user_id: str = "local",
         executor: BashExecutor | None = None,
+        preserve_user_home: bool = False,
     ) -> None:
         self._workspace_root = workspace_root
         self._user_id = user_id
-        self._executor: BashExecutor = executor or LocalBashExecutor()
+        self._executor: BashExecutor = executor or LocalBashExecutor(
+            preserve_user_home=preserve_user_home
+        )
 
     # 校验参数并委托给已配置的执行器运行命令
     async def invoke(self, params: dict[str, object]) -> ToolResult:

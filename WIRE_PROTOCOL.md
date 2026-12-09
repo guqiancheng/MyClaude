@@ -189,6 +189,7 @@ All commands are sent as JSON-RPC 2.0 requests. The `type` field inside `params`
 |---|---|---|
 | `type` | `string` | no |
 | `goal` | `string` | yes |
+| `cwd` | `string \| null` | no |
 
 ```json
 {
@@ -202,6 +203,18 @@ All commands are sent as JSON-RPC 2.0 requests. The `type` field inside `params`
     "goal": {
       "title": "Goal",
       "type": "string"
+    },
+    "cwd": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Cwd"
     }
   },
   "required": [
@@ -266,7 +279,7 @@ All commands are sent as JSON-RPC 2.0 requests. The `type` field inside `params`
 | `type` | `string` | no |
 | `topics` | `array` | yes |
 | `scope` | `string` | no |
-| `replay_from_run` | `string | null` | no |
+| `replay_from_run` | `string \| null` | no |
 
 ```json
 {
@@ -378,6 +391,7 @@ All commands are sent as JSON-RPC 2.0 requests. The `type` field inside `params`
 | `type` | `string` | no |
 | `mode` | `string` | no |
 | `title` | `string` | no |
+| `cwd` | `string \| null` | no |
 
 ```json
 {
@@ -401,6 +415,18 @@ All commands are sent as JSON-RPC 2.0 requests. The `type` field inside `params`
       "default": "",
       "title": "Title",
       "type": "string"
+    },
+    "cwd": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Cwd"
     }
   },
   "title": "SessionCreateCommand",
@@ -882,7 +908,7 @@ Events written to `runs/<run_id>/events.jsonl` and forwarded over IPC to subscri
 | `run_id` | `string` | yes |
 | `goal` | `string` | yes |
 | `ts` | `string` | yes |
-| `session_id` | `string | null` | no |
+| `session_id` | `string \| null` | no |
 
 ```json
 {
@@ -946,7 +972,7 @@ Events written to `runs/<run_id>/events.jsonl` and forwarded over IPC to subscri
 | `type` | `string` | no |
 | `run_id` | `string` | yes |
 | `status` | `string` | yes |
-| `reason` | `string | null` | no |
+| `reason` | `string \| null` | no |
 | `steps` | `integer` | yes |
 | `ts` | `string` | yes |
 

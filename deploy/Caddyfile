@@ -3,6 +3,9 @@
 # 或改为 https://<你的公网IP> 并在块内启用 `tls internal`（浏览器会提示自签证书警告）。
 
 {$MYCLAUDE_SITE_ADDRESS::80} {
+    request_body {
+        max_size 12MB
+    }
     encode zstd gzip
 
     reverse_proxy myclaude-web:8080 {

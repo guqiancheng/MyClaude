@@ -37,6 +37,7 @@ class AuthLoginResult(BaseModel):
 class AgentRunCommand(BaseModel):
     type: Literal["agent.run"] = "agent.run"
     goal: str
+    cwd: str | None = None  # 仅单机回环模式采纳客户端传入的项目目录
 
 
 class AgentRunResult(BaseModel):
@@ -59,6 +60,7 @@ class SessionCreateCommand(BaseModel):
     type: Literal["session.create"] = "session.create"
     mode: SessionMode = "chat"
     title: str = ""
+    cwd: str | None = None  # 仅单机回环模式采纳客户端传入的项目目录
 
 
 class SessionCreateResult(BaseModel):

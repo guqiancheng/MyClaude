@@ -133,7 +133,10 @@ services:
       MYCLAUDE_WEB_ALLOWED_ORIGINS: ${MYCLAUDE_WEB_ALLOWED_ORIGINS:-}
       MYCLAUDE_WEB_TRUST_PROXY_HEADERS: "true"
       MYCLAUDE_TRUSTED_GATEWAY_SECRET: ${MYCLAUDE_TRUSTED_GATEWAY_SECRET:?MYCLAUDE_TRUSTED_GATEWAY_SECRET must be set}
+      MYCLAUDE_WORKSPACES_DIR: "/workspaces"
       MYCLAUDE_LOG_LEVEL: ${MYCLAUDE_LOG_LEVEL:-INFO}
+    volumes:
+      - myclaude_workspaces:/workspaces
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/readyz', timeout=3)"]
       interval: 15s

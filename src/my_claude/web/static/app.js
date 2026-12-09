@@ -3,6 +3,8 @@
 
   let ws = null;
   let reqSeq = 0;
+  let currentToken = "";
+  let currentFilesDir = "";
   let currentSessionId = null;
   let currentAssistantEl = null;
   let currentAssistantRaw = "";
@@ -25,6 +27,149 @@
   const composer = document.getElementById("composer");
   const newSessionBtn = document.getElementById("new-session-btn");
   const compactBtn = document.getElementById("compact-btn");
+  const filesRefreshBtn = document.getElementById("files-refresh-btn");
+  const filesUploadBtn = document.getElementById("files-upload-btn");
+  const fileUploadInput = document.getElementById("file-upload-input");
+  const filesBreadcrumbEl = document.getElementById("files-breadcrumb");
+  const filesStatusEl = document.getElementById("files-status");
+  const filesListEl = document.getElementById("files-list");
+
+  function encodeRelPath(relPath) {
+    return String(relPath || "")
+      .split("/")
+      .filter((s) => s.length > 0)
+      .map((s) => encodeURIComponent(s))
+      .join("/");
+  }
+
+  function formatBytes(n) {
+    if (n < 1024) return `${n} B`;
+    if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+    return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+  }
+
+  function renderBreadcrumb(dir) {
+    filesBreadcrumbEl.replaceChildren();
+    const rootBtn = document.createElement("button");
+    rootBtn.type = "button";
+    rootBtn.className = "crumb-btn";
+    rootBtn.textContent = "/";
+    rootBtn.addEventListener("click", () => {
+      refreshFiles("").catch(() => {});
+    });
+    filesBreadcrumbEl.appendChild(rootBtn);
+    if (!dir) return;
+    const parts = dir.split("/").filter(Boolean);
+    let acc = "";
+    for (const part of parts) {
+      const sep = document.createElement("span");
+      sep.textContent = "/";
+      filesBreadcrumbEl.appendChild(sep);
+      acc = acc ? `${acc}/${part}` : part;
+      const targetDir = acc;
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "crumb-btn";
+      btn.textContent = part;
+      btn.addEventListener("click", () => {
+        refreshFiles(targetDir).catch(() => {});
+      });
+      filesBreadcrumbEl.appendChild(btn);
+    }
+  }
+
+  async function downloadWorkspaceFile(relPath, filename) {
+    if (!currentToken) return;
+    filesStatusEl.textContent = `正在下载 ${filename}...`;
+    const res = await fetch(`/api/files/download/${encodeRelPath(relPath)}`, {
+      headers: { Authorization: `Bearer ${currentToken}` },
+    });
+    if (!res.ok) {
+      filesStatusEl.textContent = `下载失败 (${res.status})`;
+      return;
+    }
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    filesStatusEl.textContent = "";
+  }
+
+  async function deleteWorkspaceFile(relPath, filename) {
+    if (!currentToken) return;
+    if (!window.confirm(`确认删除工作区文件 "${filename}"？`)) return;
+    filesStatusEl.textContent = `正在删除 ${filename}...`;
+    const res = await fetch(`/api/files/${encodeRelPath(relPath)}`, {
+      method: "DELETE",
+      headers: { Authorization: `Bearer ${currentToken}` },
+    });
+    if (!res.ok) {
+      filesStatusEl.textContent = `删除失败 (${res.status})`;
+      return;
+    }
+    await refreshFiles(currentFilesDir);
+  }
+
+  async function refreshFiles(dir) {
+    if (!currentToken) return;
+    const targetDir = typeof dir === "string" ? dir : currentFilesDir;
+    filesStatusEl.textContent = "加载中...";
+    const query = targetDir ? `?dir=${encodeURIComponent(targetDir)}` : "";
+    const res = await fetch(`/api/files${query}`, {
+      headers: { Authorization: `Bearer ${currentToken}` },
+    });
+    if (!res.ok) {
+      filesStatusEl.textContent = `加载失败 (${res.status})`;
+      return;
+    }
+    const data = await res.json();
+    currentFilesDir = data.dir || "";
+    renderBreadcrumb(currentFilesDir);
+    filesListEl.replaceChildren();
+    const entries = Array.isArray(data.entries) ? data.entries : [];
+    if (entries.length === 0) {
+      filesStatusEl.textContent = "目录为空";
+      return;
+    }
+    filesStatusEl.textContent = data.truncated ? "仅显示前 500 项" : "";
+    for (const item of entries) {
+      const row = document.createElement("div");
+      row.className = "file-row";
+      const nameEl = document.createElement("span");
+      nameEl.className = "file-name";
+      nameEl.textContent = item.is_dir ? `[目录] ${item.name}` : item.name;
+      const metaEl = document.createElement("span");
+      metaEl.className = "file-size";
+      metaEl.textContent = item.is_dir ? "" : formatBytes(Number(item.size || 0));
+      row.appendChild(nameEl);
+      row.appendChild(metaEl);
+      if (!item.is_dir) {
+        const delBtn = document.createElement("button");
+        delBtn.type = "button";
+        delBtn.className = "file-del-btn";
+        delBtn.title = "删除";
+        delBtn.textContent = "×";
+        delBtn.addEventListener("click", (e) => {
+          e.stopPropagation();
+          deleteWorkspaceFile(item.path, item.name).catch(() => {});
+        });
+        row.appendChild(delBtn);
+      }
+      row.addEventListener("click", () => {
+        if (item.is_dir) {
+          refreshFiles(item.path).catch(() => {});
+        } else {
+          downloadWorkspaceFile(item.path, item.name).catch(() => {});
+        }
+      });
+      filesListEl.appendChild(row);
+    }
+  }
 
   // 纯 DOM 节点安全渲染：仅通过 createElement + textContent 构建代码块与段落，杜绝存储型 XSS
   function renderSafeText(container, text) {
@@ -200,16 +345,19 @@
     };
 
     ws.onclose = () => {
+      currentToken = "";
       statusPill.textContent = "disconnected";
       for (const [, w] of pendingRpc) w.reject(new Error("disconnected"));
       pendingRpc.clear();
     };
 
     const loginRes = await sendRpc("auth.login", { token });
+    currentToken = token;
     userBadge.textContent = `用户: ${loginRes.user_id} (${loginRes.role})`;
     statusPill.textContent = "ready";
     loginOverlay.classList.add("hidden");
     tokenInput.value = "";
+    refreshFiles("").catch(() => {});
 
     const listed = await sendRpc("session.list", { limit: 20, offset: 0 });
     if (listed.sessions && listed.sessions.length > 0) {
@@ -232,6 +380,37 @@
 
   newSessionBtn.addEventListener("click", () => {
     createNewSession().catch((err) => appendMessage("assistant", `错误: ${err.message}`));
+  });
+
+  filesRefreshBtn.addEventListener("click", () => {
+    refreshFiles(currentFilesDir).catch(() => {});
+  });
+
+  filesUploadBtn.addEventListener("click", () => {
+    if (!currentToken) return;
+    fileUploadInput.click();
+  });
+
+  fileUploadInput.addEventListener("change", async () => {
+    const file = fileUploadInput.files && fileUploadInput.files[0];
+    fileUploadInput.value = "";
+    if (!file || !currentToken) return;
+    const relPath = currentFilesDir ? `${currentFilesDir}/${file.name}` : file.name;
+    filesStatusEl.textContent = `正在上传 ${file.name}...`;
+    try {
+      const res = await fetch(`/api/files/${encodeRelPath(relPath)}`, {
+        method: "PUT",
+        headers: { Authorization: `Bearer ${currentToken}` },
+        body: file,
+      });
+      if (!res.ok) {
+        filesStatusEl.textContent = `上传失败 (${res.status})`;
+        return;
+      }
+      await refreshFiles(currentFilesDir);
+    } catch {
+      filesStatusEl.textContent = "上传失败";
+    }
   });
 
   compactBtn.addEventListener("click", async () => {

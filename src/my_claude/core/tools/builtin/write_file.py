@@ -41,8 +41,14 @@ class WriteFileTool(BaseTool):
     }
 
     # 初始化文件写入工具；设置 workspace_root 后强制限定在工作区内写入
-    def __init__(self, workspace_root: Path | None = None) -> None:
+    def __init__(
+        self,
+        workspace_root: Path | None = None,
+        *,
+        allow_absolute_inside: bool = False,
+    ) -> None:
         self._workspace_root = workspace_root
+        self._allow_absolute_inside = allow_absolute_inside
 
     # 写入文件内容；超 1MB 拒绝；校验工作区与父目录边界；自动创建父目录
     async def invoke(self, params: dict[str, object]) -> ToolResult:
@@ -51,7 +57,11 @@ class WriteFileTool(BaseTool):
         content = p.content
 
         if self._workspace_root is not None:
-            path = resolve_in_workspace(self._workspace_root, path_str)
+            path = resolve_in_workspace(
+                self._workspace_root,
+                path_str,
+                allow_absolute_inside=self._allow_absolute_inside,
+            )
         else:
             if ".." in Path(path_str).parts:
                 raise PermissionError(f"path traversal not allowed: {path_str}")

@@ -42,8 +42,14 @@ class ListDirTool(BaseTool):
     }
 
     # 初始化列目录工具；设置 workspace_root 后强制限定在工作区内遍历
-    def __init__(self, workspace_root: Path | None = None) -> None:
+    def __init__(
+        self,
+        workspace_root: Path | None = None,
+        *,
+        allow_absolute_inside: bool = False,
+    ) -> None:
         self._workspace_root = workspace_root
+        self._allow_absolute_inside = allow_absolute_inside
 
     # 以树状格式列出目录内容，深度和条数有上限
     async def invoke(self, params: dict[str, object]) -> ToolResult:
@@ -52,7 +58,11 @@ class ListDirTool(BaseTool):
         max_depth = p.max_depth
 
         if self._workspace_root is not None:
-            root = resolve_in_workspace(self._workspace_root, path_str)
+            root = resolve_in_workspace(
+                self._workspace_root,
+                path_str,
+                allow_absolute_inside=self._allow_absolute_inside,
+            )
         else:
             if ".." in Path(path_str).parts:
                 raise PermissionError(f"path traversal not allowed: {path_str}")

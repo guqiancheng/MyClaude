@@ -63,7 +63,7 @@ def _model_section(name: str, model: type, example: dict | None = None) -> str: 
         for field_name, field_info in props.items():
             ftype = field_info.get("type", "object")
             if "anyOf" in field_info:
-                ftype = " | ".join(t.get("type", "?") for t in field_info["anyOf"])
+                ftype = " \\| ".join(t.get("type", "?") for t in field_info["anyOf"])
             req = "yes" if field_name in required else "no"
             table += f"| `{field_name}` | `{ftype}` | {req} |\n"
 

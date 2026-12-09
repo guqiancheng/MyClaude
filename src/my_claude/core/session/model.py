@@ -17,6 +17,7 @@ class Session:
     updated_at: str
     run_ids: list[str] = field(default_factory=list)
     user_id: str = "local"
+    cwd: str | None = None
 
     # 将 Session 转为可写入 meta.json 的普通 dict
     def to_dict(self) -> dict[str, Any]:
@@ -29,11 +30,13 @@ class Session:
             "updated_at": self.updated_at,
             "run_ids": list(self.run_ids),
             "user_id": self.user_id,
+            "cwd": self.cwd,
         }
 
-    # 从 meta.json 的 dict 还原 Session 对象（老数据缺省 user_id 时自动回填 "local"）
+    # 从 meta.json 的 dict 还原 Session 对象（老数据缺省 user_id/cwd 时兼容回填）
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> Session:
+        raw_cwd = data.get("cwd")
         return cls(
             id=str(data["id"]),
             mode=data["mode"],
@@ -43,4 +46,5 @@ class Session:
             updated_at=str(data["updated_at"]),
             run_ids=[str(x) for x in data.get("run_ids", [])],
             user_id=str(data.get("user_id") or "local"),
+            cwd=str(raw_cwd) if raw_cwd else None,
         )

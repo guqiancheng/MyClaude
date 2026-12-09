@@ -4,6 +4,7 @@ import asyncio
 import json
 import logging
 import time
+from pathlib import Path
 from typing import Any
 
 from rich.markdown import Markdown
@@ -513,12 +514,14 @@ class MyClaudeTuiApp(App[None]):
         replay_run_id: str | None = None,
         *,
         auth_token: str | None = None,
+        cwd: str | None = None,
     ) -> None:
         super().__init__()
         self._host = host
         self._port = port
         self._replay_run_id = replay_run_id
         self._auth_token = auth_token
+        self._cwd = cwd or str(Path.cwd().resolve())
         self._client: SocketClient | None = None
         self._current_llm: LLMStreamBlock | None = None
         self._pending_tool_blocks: dict[str, ToolCallBlock] = {}
@@ -801,7 +804,10 @@ class MyClaudeTuiApp(App[None]):
                 )
                 if self._auth_token:
                     await client.send_command("auth.login", {"token": self._auth_token})
-                created = await client.send_command("session.create", {"mode": "chat"})
+                created = await client.send_command(
+                    "session.create",
+                    {"mode": "chat", "cwd": self._cwd},
+                )
                 self._session_id = str(created["session_id"])
                 log.info("session created session_id=%s", self._session_id)
                 params: dict[str, Any] = {

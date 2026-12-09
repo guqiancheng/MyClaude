@@ -96,6 +96,8 @@ class SpawnAgentTool(BaseTool):
         user_id: str = "local",
         workspace_root: Path | None = None,
         bash_executor: BashExecutor | None = None,
+        allow_absolute_inside: bool = False,
+        preserve_user_home: bool = False,
     ) -> None:
         self._provider = provider
         self._parent_bus = parent_bus
@@ -109,6 +111,8 @@ class SpawnAgentTool(BaseTool):
         self._user_id = user_id
         self._workspace_root = workspace_root
         self._bash_executor = bash_executor
+        self._allow_absolute_inside = allow_absolute_inside
+        self._preserve_user_home = preserve_user_home
 
     # 派生子 agent，前台时阻塞直到完成并返回结果，后台时立即返回 run_id
     async def invoke(self, params: dict[str, object]) -> ToolResult:
@@ -242,14 +246,24 @@ class SpawnAgentTool(BaseTool):
 
         registry = ToolRegistry()
         _all_tools = [
-            ReadFileTool(workspace_root=self._workspace_root),
+            ReadFileTool(
+                workspace_root=self._workspace_root,
+                allow_absolute_inside=self._allow_absolute_inside,
+            ),
             BashTool(
                 workspace_root=self._workspace_root,
                 user_id=self._user_id,
                 executor=self._bash_executor,
+                preserve_user_home=self._preserve_user_home,
             ),
-            WriteFileTool(workspace_root=self._workspace_root),
-            ListDirTool(workspace_root=self._workspace_root),
+            WriteFileTool(
+                workspace_root=self._workspace_root,
+                allow_absolute_inside=self._allow_absolute_inside,
+            ),
+            ListDirTool(
+                workspace_root=self._workspace_root,
+                allow_absolute_inside=self._allow_absolute_inside,
+            ),
         ]
         for t in _all_tools:
             if _allowed(t.name):
@@ -279,6 +293,8 @@ class SpawnAgentTool(BaseTool):
                 user_id=self._user_id,
                 workspace_root=self._workspace_root,
                 bash_executor=self._bash_executor,
+                allow_absolute_inside=self._allow_absolute_inside,
+                preserve_user_home=self._preserve_user_home,
             )
             if _allowed("spawn_agent"):
                 registry.register(nested)

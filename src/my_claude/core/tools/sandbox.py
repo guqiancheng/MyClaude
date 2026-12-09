@@ -55,18 +55,25 @@ def ensure_user_workspace(workspaces_root: Path, user_id: str) -> Path:
     return target
 
 
-# 将用户传入路径限定在 workspace_root 内解析，统一封死绝对路径、.. 穿越、盘符与软链接逃逸
-def resolve_in_workspace(workspace_root: Path, user_path: str) -> Path:
+# 将路径限定在 workspace_root 内解析；默认封死绝对路径，本地模式开启后仅放行根内绝对路径
+def resolve_in_workspace(
+    workspace_root: Path,
+    user_path: str,
+    *,
+    allow_absolute_inside: bool = False,
+) -> Path:
     if not user_path:
         raise PermissionError("empty path is not allowed")
 
     raw = Path(user_path)
-    # 显式拒绝 POSIX 绝对路径、Windows 盘符/UNC 路径以及显式 ..
-    if raw.is_absolute() or raw.drive or user_path.startswith(("/", "\\")):
-        raise PermissionError(f"absolute path not allowed outside workspace: {user_path}")
-
     root_resolved = workspace_root.expanduser().resolve()
-    candidate = (root_resolved / raw).resolve(strict=False)
+    has_absolute_prefix = raw.is_absolute() or bool(raw.drive) or user_path.startswith(("/", "\\"))
+    if has_absolute_prefix:
+        if not allow_absolute_inside:
+            raise PermissionError(f"absolute path not allowed outside workspace: {user_path}")
+        candidate = raw.expanduser().resolve(strict=False)
+    else:
+        candidate = (root_resolved / raw).resolve(strict=False)
 
     # 逐级解析（strict=False 会跟随已存在父级目录中的符号链接），最终必须仍在工作区内
     if not candidate.is_relative_to(root_resolved):
@@ -83,10 +90,27 @@ def _is_blocked_env_key(key: str) -> bool:
     return any(upper.startswith(prefix) for prefix in _BLOCKED_ENV_PREFIXES)
 
 
-# 按白名单构造净化后的子进程环境变量，彻底剥离 API Key/Token/注入变量并将 HOME 指向工作区
+_POSIX_HOME_ALLOWLIST: tuple[str, ...] = (
+    "HOME",
+    "XDG_CONFIG_HOME",
+    "XDG_CACHE_HOME",
+)
+
+_WINDOWS_HOME_ALLOWLIST: tuple[str, ...] = (
+    "USERPROFILE",
+    "APPDATA",
+    "LOCALAPPDATA",
+    "HOMEDRIVE",
+    "HOMEPATH",
+)
+
+
+# 按白名单构造净化后的子进程环境变量；本地开发模式可开启 preserve_user_home 保留家目录
 def build_sanitized_env(
     workspace_root: Path | None = None,
     extra: dict[str, str] | None = None,
+    *,
+    preserve_user_home: bool = False,
 ) -> dict[str, str]:
     allowlist = _WINDOWS_ENV_ALLOWLIST if os.name == "nt" else _POSIX_ENV_ALLOWLIST
     env: dict[str, str] = {}
@@ -95,12 +119,19 @@ def build_sanitized_env(
         if val is not None:
             env[key] = val
 
+    if preserve_user_home:
+        home_keys = _WINDOWS_HOME_ALLOWLIST if os.name == "nt" else _POSIX_HOME_ALLOWLIST
+        for key in home_keys:
+            val = os.environ.get(key)
+            if val is not None:
+                env[key] = val
+
     if os.name != "nt" and "PATH" not in env:
         env["PATH"] = "/usr/local/bin:/usr/bin:/bin"
     if "LANG" not in env and os.name != "nt":
         env["LANG"] = "C.UTF-8"
 
-    if workspace_root is not None:
+    if workspace_root is not None and not preserve_user_home:
         ws_str = str(workspace_root.expanduser().resolve())
         env["HOME"] = ws_str
         if os.name == "nt":

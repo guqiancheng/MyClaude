@@ -80,6 +80,7 @@ class SessionManager:
         title: str = "",
         *,
         user_id: str = "local",
+        cwd: str | None = None,
     ) -> Session:
         sid = f"sess-{uuid.uuid4().hex[:12]}"
         ts = _now()
@@ -92,6 +93,7 @@ class SessionManager:
             updated_at=ts,
             run_ids=[],
             user_id=user_id,
+            cwd=cwd,
         )
         self._sessions[sid] = session
         self._locks[sid] = asyncio.Lock()

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 import os
@@ -10,11 +11,21 @@ from typing import Any
 from urllib.parse import urlparse
 
 import uvicorn
-from fastapi import FastAPI, Request, Response, WebSocket, WebSocketDisconnect
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi import FastAPI, HTTPException, Request, Response, WebSocket, WebSocketDisconnect
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
+from my_claude.core.bus.envelope import RATE_LIMITED, UNAUTHORIZED
+from my_claude.core.tools.sandbox import ensure_user_workspace
 from my_claude.core.transport.socket_client import IpcError, SocketClient
+from my_claude.web.files import (
+    build_content_disposition,
+    delete_workspace_file,
+    iter_file_and_close,
+    list_workspace_dir,
+    open_download_file,
+    stream_upload_to_workspace,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -76,7 +87,18 @@ def extract_client_ip(websocket: WebSocket, *, trust_proxy_headers: bool = False
     return "unknown"
 
 
-# 创建安全加固的 FastAPI Web 接入网关（独立 SocketClient、CSP、Origin 校验与 /healthz+/readyz）
+# 提取 HTTP 请求的真实客户端 IP，供文件接口调用 auth.login 时按来源 IP 独立限速
+def extract_http_client_ip(request: Request, *, trust_proxy_headers: bool = False) -> str:
+    if trust_proxy_headers:
+        real_ip = request.headers.get("x-real-ip", "").strip()
+        if real_ip:
+            return real_ip
+    if request.client is not None and request.client.host:
+        return str(request.client.host)
+    return "unknown"
+
+
+# 创建安全加固的 FastAPI Web 接入网关（独立 SocketClient、CSP、Origin 校验、文件接口与探针）
 def create_web_app(
     *,
     core_host: str = "127.0.0.1",
@@ -86,8 +108,85 @@ def create_web_app(
     heartbeat_s: float = 25.0,
     trust_proxy_headers: bool = False,
     gateway_secret: str = "",
+    workspaces_dir: str | Path | None = None,
+    authenticate: Callable[[Request], Awaitable[str]] | None = None,
+    max_upload_bytes: int = 10 * 1024 * 1024,
+    max_user_files: int = 200,
+    max_user_bytes: int = 100 * 1024 * 1024,
 ) -> FastAPI:
     app = FastAPI(title="MyClaude Web Gateway", docs_url=None, redoc_url=None)
+    workspaces_root = Path(workspaces_dir).expanduser().resolve() if workspaces_dir else None
+
+    # 解析 Authorization: Bearer <token> 请求头，不接受 URL 参数或 Cookie
+    def _extract_bearer_token(request: Request) -> str:
+        auth_header = request.headers.get("authorization", "")
+        if not auth_header.startswith("Bearer "):
+            raise HTTPException(status_code=401, detail="missing bearer token")
+        token = auth_header[7:].strip()
+        if not token:
+            raise HTTPException(status_code=401, detail="empty bearer token")
+        return token
+
+    # 默认 HTTP 鉴权：短连接向 core 发起 auth.login，启动事件循环并严格超时清理
+    async def _default_authenticate(request: Request) -> str:
+        token = _extract_bearer_token(request)
+        real_ip = extract_http_client_ip(request, trust_proxy_headers=trust_proxy_headers)
+        client = SocketClient(core_host, core_port)
+        loop_task: asyncio.Task[None] | None = None
+        try:
+            await asyncio.wait_for(client.connect(), timeout=3.0)
+            loop_task = asyncio.create_task(client.run_event_loop())
+            login_res = await asyncio.wait_for(
+                client.send_command(
+                    "auth.login",
+                    {
+                        "token": token,
+                        "client_ip": real_ip,
+                        "gateway_secret": gateway_secret,
+                    },
+                ),
+                timeout=3.0,
+            )
+            user_id = str(login_res.get("user_id", ""))
+            if not user_id:
+                raise HTTPException(status_code=401, detail="authentication failed")
+            return user_id
+        except HTTPException:
+            raise
+        except IpcError as exc:
+            if exc.code == UNAUTHORIZED:
+                raise HTTPException(status_code=401, detail="unauthorized") from exc
+            if exc.code == RATE_LIMITED:
+                raise HTTPException(status_code=429, detail="too many failed attempts") from exc
+            raise HTTPException(status_code=503, detail="authentication service error") from exc
+        except Exception as exc:
+            raise HTTPException(status_code=503, detail="core unavailable") from exc
+        finally:
+            if loop_task is not None and not loop_task.done():
+                loop_task.cancel()
+                with contextlib.suppress(asyncio.CancelledError, Exception):
+                    await loop_task
+            with contextlib.suppress(Exception):
+                await client.close()
+
+    auth_fn = authenticate or _default_authenticate
+
+    # 对携带 Origin 头的 HTTP 请求执行同源/白名单校验（无 Origin 的客户端调用放行）
+    def _check_http_origin(request: Request) -> None:
+        origin = request.headers.get("origin")
+        if origin is not None and not is_origin_allowed(
+            origin, request.headers.get("host"), allowed_origins
+        ):
+            raise HTTPException(status_code=403, detail="origin not allowed")
+
+    # 校验并解析当前用户专属工作区目录（未配置 workspaces_dir 时返回 503）
+    def _resolve_user_ws(user_id: str) -> Path:
+        if workspaces_root is None:
+            raise HTTPException(status_code=503, detail="workspace file service not configured")
+        try:
+            return ensure_user_workspace(workspaces_root, user_id)
+        except PermissionError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
 
     # 为全部 HTTP 响应注入防 XSS/点击劫持安全响应头
     @app.middleware("http")
@@ -108,6 +207,64 @@ def create_web_app(
     @app.get("/")
     async def _index() -> FileResponse:
         return FileResponse(_STATIC_DIR / "index.html")
+
+    # 列出当前已认证用户工作区指定子目录下的单层条目（跳过符号链接）
+    @app.get("/api/files")
+    async def _list_files(request: Request, dir: str = "") -> dict[str, Any]:
+        _check_http_origin(request)
+        user_id = await auth_fn(request)
+        ws_root = _resolve_user_ws(user_id)
+        return list_workspace_dir(ws_root, dir)
+
+    # 流式上传单个文件到当前用户工作区，临时文件建在目标目录防跨卷 EXDEV
+    @app.put("/api/files/{rel_path:path}")
+    async def _upload_file(request: Request, rel_path: str) -> dict[str, Any]:
+        _check_http_origin(request)
+        user_id = await auth_fn(request)
+        ws_root = _resolve_user_ws(user_id)
+        raw_len = request.headers.get("content-length")
+        content_length: int | None = None
+        if raw_len is not None:
+            try:
+                content_length = int(raw_len)
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail="invalid content-length") from exc
+            if content_length < 0:
+                raise HTTPException(status_code=400, detail="invalid content-length")
+        return await stream_upload_to_workspace(
+            ws_root,
+            rel_path,
+            request.stream(),
+            content_length=content_length,
+            max_upload_bytes=max_upload_bytes,
+            max_user_files=max_user_files,
+            max_user_bytes=max_user_bytes,
+        )
+
+    # 下载当前用户工作区内单个普通文件，强制 octet-stream 与 RFC 5987 attachment 头
+    @app.get("/api/files/download/{rel_path:path}")
+    async def _download_file(request: Request, rel_path: str) -> StreamingResponse:
+        _check_http_origin(request)
+        user_id = await auth_fn(request)
+        ws_root = _resolve_user_ws(user_id)
+        filename, size, fp = open_download_file(ws_root, rel_path)
+        headers = {
+            "Content-Disposition": build_content_disposition(filename),
+            "Content-Length": str(size),
+        }
+        return StreamingResponse(
+            iter_file_and_close(fp),
+            media_type="application/octet-stream",
+            headers=headers,
+        )
+
+    # 删除当前用户工作区内单个普通文件（不递归删目录）
+    @app.delete("/api/files/{rel_path:path}")
+    async def _delete_file(request: Request, rel_path: str) -> dict[str, Any]:
+        _check_http_origin(request)
+        user_id = await auth_fn(request)
+        ws_root = _resolve_user_ws(user_id)
+        return delete_workspace_file(ws_root, rel_path)
 
     # Web 网关自身存活探针
     @app.get("/healthz")
@@ -273,6 +430,7 @@ def main() -> None:
         "yes",
     )
     gateway_secret = os.environ.get("MYCLAUDE_TRUSTED_GATEWAY_SECRET", "")
+    workspaces_dir = os.environ.get("MYCLAUDE_WORKSPACES_DIR") or None
 
     app = create_web_app(
         core_host=core_host,
@@ -280,6 +438,7 @@ def main() -> None:
         allowed_origins=allowed,
         trust_proxy_headers=trust_proxy,
         gateway_secret=gateway_secret,
+        workspaces_dir=workspaces_dir,
     )
     log_level = os.environ.get("MYCLAUDE_LOG_LEVEL", "info").lower()
     uvicorn.run(app, host=host, port=port, log_level=log_level)

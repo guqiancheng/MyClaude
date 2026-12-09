@@ -51,11 +51,84 @@
     .btn.danger { background: #6e1c1c; border-color: var(--danger); }
     #session-list {
       flex: 1;
+      min-height: 120px;
       overflow-y: auto;
       display: flex;
       flex-direction: column;
       gap: 6px;
     }
+    #files-panel {
+      border-top: 1px solid var(--border);
+      padding-top: 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      height: 240px;
+    }
+    #files-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 12px;
+      font-weight: 600;
+    }
+    #files-actions { display: flex; gap: 4px; }
+    .btn.xs { padding: 3px 7px; font-size: 11px; }
+    #files-breadcrumb {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      flex-wrap: wrap;
+      font-size: 11px;
+      color: var(--muted);
+    }
+    .crumb-btn {
+      background: transparent;
+      border: none;
+      color: var(--accent);
+      cursor: pointer;
+      padding: 0 2px;
+      font-size: 11px;
+    }
+    #files-status { font-size: 11px; color: var(--muted); min-height: 14px; }
+    #files-list {
+      flex: 1;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+    .file-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      padding: 5px 8px;
+      border-radius: 5px;
+      background: #0d1117;
+      font-size: 12px;
+      cursor: pointer;
+      border: 1px solid transparent;
+    }
+    .file-row:hover { border-color: var(--border); }
+    .file-name {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      flex: 1;
+    }
+    .file-size { font-size: 10px; color: var(--muted); flex-shrink: 0; }
+    .file-del-btn {
+      background: transparent;
+      border: none;
+      color: var(--muted);
+      cursor: pointer;
+      padding: 0 4px;
+      font-size: 13px;
+      line-height: 1;
+      flex-shrink: 0;
+    }
+    .file-del-btn:hover { color: var(--danger); }
     .sess-item {
       padding: 8px 10px;
       border-radius: 6px;
@@ -207,6 +280,19 @@
     <div id="user-badge">未登录</div>
     <button id="new-session-btn" class="btn primary" type="button">+ 新建会话</button>
     <div id="session-list"></div>
+    <section id="files-panel">
+      <div id="files-header">
+        <span>工作区文件</span>
+        <div id="files-actions">
+          <button id="files-refresh-btn" class="btn xs" type="button">刷新</button>
+          <button id="files-upload-btn" class="btn xs primary" type="button">上传</button>
+          <input id="file-upload-input" type="file" style="display:none" />
+        </div>
+      </div>
+      <div id="files-breadcrumb"></div>
+      <div id="files-status"></div>
+      <div id="files-list"></div>
+    </section>
   </aside>
 
   <main id="main">

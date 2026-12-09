@@ -206,13 +206,38 @@ class CoreApp:
             )
         )
 
+    # 解析并校验单机回环模式的会话项目目录；多租户模式一律丢弃客户端传入的 cwd
+    def _resolve_local_cwd(self, raw_cwd: str | None) -> str | None:
+        if self._config is not None and self._config.auth.enabled:
+            return None
+        if not raw_cwd:
+            return None
+        writer = get_connection_writer()
+        peer = writer.get_extra_info("peername")
+        peer_ip = str(peer[0]) if isinstance(peer, tuple) and peer else ""
+        if peer_ip not in {"127.0.0.1", "::1", "::ffff:127.0.0.1"}:
+            raise HandlerError(FORBIDDEN, "custom cwd is only allowed from loopback connections")
+        if "\x00" in raw_cwd:
+            raise HandlerError(INVALID_PARAMS, "invalid cwd: NUL byte not allowed")
+        candidate = Path(raw_cwd).expanduser()
+        if not candidate.is_absolute():
+            raise HandlerError(INVALID_PARAMS, f"cwd must be an absolute path: {raw_cwd}")
+        resolved = candidate.resolve()
+        if not resolved.is_dir():
+            raise HandlerError(INVALID_PARAMS, f"cwd directory does not exist: {raw_cwd}")
+        return str(resolved)
+
     # 启动一次 agent run：异步创建 AgentRunner 并立即返回 run_id
     async def _agent_run_handler(self, params: dict[str, Any]) -> AgentRunResult:
         assert self._sessions is not None
         cmd = AgentRunCommand.model_validate(params)
         user = get_connection_user()
+        effective_cwd = self._resolve_local_cwd(cmd.cwd)
         session = await self._sessions.create(
-            mode="one_shot", title=cmd.goal[:40], user_id=user.user_id
+            mode="one_shot",
+            title=cmd.goal[:40],
+            user_id=user.user_id,
+            cwd=effective_cwd,
         )
         run_id = new_run_id()
         if self._broadcaster is not None:
@@ -235,8 +260,12 @@ class CoreApp:
         assert self._sessions is not None
         cmd = SessionCreateCommand.model_validate(params)
         user = get_connection_user()
+        effective_cwd = self._resolve_local_cwd(cmd.cwd)
         session = await self._sessions.create(
-            mode=cmd.mode, title=cmd.title, user_id=user.user_id
+            mode=cmd.mode,
+            title=cmd.title,
+            user_id=user.user_id,
+            cwd=effective_cwd,
         )
         return SessionCreateResult(session_id=session.id, status=session.status)
 
